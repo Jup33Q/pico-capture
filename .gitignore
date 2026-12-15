@@ -1,0 +1,15 @@
+# 构建产物
+.build/
+build/
+dist/
+DerivedData/
+
+# 图标中间产物（.icns 与 1024 源图已入库，iconset 可再生）
+assets/PicoCap.iconset/
+
+# 系统杂项
+.DS_Store
+*.swp
+
+# 临时/日志
+*.log
