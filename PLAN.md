@@ -85,6 +85,65 @@
 5. 工程化：把 `-DPICOCAP_HEADLESS` 集成测试脚本固化（`scripts/devtest.sh`），
    覆盖 devices / scan / list / pull 全链路。
 
+## 删除功能计划（CRUD 的 D，可行性已实证）
+
+pico-cli 原生支持全套文件操作（`files push/mkdir/ls/cat/stat/pull/rm`）。
+D 操作实证（2026-12-15，设备 PB3210MGLC040371B）：`files push` 测试文件 →
+`files ls` 可见 → `files rm --yes` → `files ls` 确认删除。关键参数：
+
+- `-y/--yes`：非交互批准删除（GUI 必须带，否则可能卡在交互提示）；
+- `-r/--recursive`：递归删目录（本期不做目录删除，只删文件，降低误删面）；
+- 受保护路径默认 guarded，**永不传 `--allow-dangerous-path`**；
+- `-d/--device` 显式指定设备。
+
+实现设计：
+
+1. **服务层** `DeviceService.delete(device:remotePath:)`：
+   `pico-cli files rm <path> --device <dev> --yes --format json`；复用
+   `PicoCli.runJSON`（已带日志与 130s 硬超时）；错误抛出带 stderr。
+2. **模型层** `DeviceModel.deleteEntries(_ targets:)`：复用 Phase 状态机
+   （`begin("删除文件")`，重入拒绝）；逐条删除并写 statusText（n/m）；
+   全部完成后 `performListDir(当前目录)` 重新拉真实列表（成功/失败都刷新），
+   清理被删条目的 `pulledFiles`/`thumbnails`/`pullStates`；
+   日志 `deviceModel.delete-result n/m`。
+3. **视图层**：
+   - 文件行尾部红色垃圾桶按钮（`trash` SF Symbol，danger 色）+ 右键菜单「删除」；
+   - 工具栏「删除选中(n)」按钮（selection 非空且非 busy 时启用）；
+   - 统一走 `.confirmationDialog` 二次确认：列出文件名与数量、**明确提示
+     设备端删除不可恢复**；确认后才调 `deleteEntries`；
+   - 删除期间行内显示转圈（复用 pullStates 或独立 deleteStates）。
+4. **安全约束**：只允许删除当前列出目录内的条目（targets 来自 entries）；
+   无确认不调模型；永不递归删目录、永不带 dangerous-path 参数。
+5. **验证**：GUI 实测先 `files push` 一个测试文件到设备，再在 UI 删除并
+   `files ls` 复核；顺带把删除环固化进 `scripts/devtest.sh`（原第 5 条工程化项）。
+
+## 激活提示词（新会话直接粘贴；约定：一律用 ``` 代码块包裹）
+
+```
+继续开发 pico-capture 项目（/Users/jup33q/Documents/deepseek-harness/default-workspace/pico-capture），
+先读 README.md 与 PLAN.md 恢复上下文。
+
+环境约束：
+- 用 Xcode 工具链编译：export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer，
+  TMPDIR=/tmp，-module-cache-path 放项目 .build/modcache，宏编译加 -plugin-path
+  "$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins"；
+  直接 ./build.sh 即可产出 build/picocap 与 build/PicoCap.app。
+- pico-cli 在 ~/.npm-global/bin，node 在 /usr/local/bin/node，GUI 应用按绝对路径解析。
+- git push 需走本地代理：git -c http.proxy=http://127.0.0.1:7890
+  -c https.proxy=http://127.0.0.1:7890 push（直连 github.com:443 会超时）。
+- 运行日志在 ~/Desktop/PicoCaptures/app.log。
+
+本次任务（实现设备文件 CRUD 的 D 操作，方案见 PLAN.md「删除功能计划」）：
+0. 服务层加 DeviceService.delete(device:remotePath:)，命令
+   pico-cli files rm <path> --device <dev> --yes；永不传 --allow-dangerous-path；
+1. DeviceModel.deleteEntries 复用 Phase 状态机，删完重新列当前目录刷新
+   entries 并清理 pulledFiles/thumbnails/pullStates，全链路写 app.log；
+2. 视图：行尾红色垃圾桶按钮 + 右键菜单「删除」+ 工具栏「删除选中(n)」，
+   统一 .confirmationDialog 二次确认（列文件名、提示不可恢复）；
+3. 实证：files push 测试文件 → UI 删除 → files ls 复核；顺带固化
+   scripts/devtest.sh 覆盖删除环；
+4. 更新 README 与 PLAN 状态，git commit 并 push（记得代理参数）。
+```
 ## 激活提示词（新会话直接粘贴）
 
 ```
