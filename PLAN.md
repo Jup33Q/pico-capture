@@ -59,6 +59,14 @@
 - **复制输出目录路径**：设备文件页新增「复制路径」按钮，把当前选中目录的
   输出路径（未选目录时为根输出目录 `~/Desktop/PicoCaptures/`）写入剪贴板，
   并回写状态栏与 app.log（`deviceModel.copy-path`）。
+- **应用图标**：`tools/make_icon.py`（Pillow+numpy）程序化生成——深蓝→紫渐变
+  Big Sur 圆角底 + 白色 VR 头显面罩 + 青色取景器角框 + 红色录制点；
+  `iconutil` 打包 `assets/PicoCap.icns`，build.sh 自动嵌入 bundle 并写
+  `CFBundleIconFile`（已实证 Resources 内有 icns、plist 键正确）。
+- **构建到桌面 + 开源发布**：`~/Desktop/PicoCap.app`（带图标）；仓库初始化并推送
+  到 https://github.com/Jup33Q/pico-capture（public，main）；Release v1.0.0 附
+  `PicoCap.app.zip`；README 增加「仅 macOS」声明、下载/部署两种途径与 MIT 许可章节；
+  LICENSE（MIT © 2026 Jup33Q）与 .gitignore 入库（构建产物 dist/、iconset 不入库）。
 
 ## 已知问题 / 下一步计划
 
