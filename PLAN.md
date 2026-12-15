@@ -82,40 +82,43 @@
    - 把「denied / notDetermined / granted」三态在 UI 上显式区分并持久化提示；
    - 如未来上架 App Store：补沙箱与 entitlements 评审（参考本地技能
      `~/.kimi-code/skills/audit-xcode-security-settings`）。
-5. 工程化：把 `-DPICOCAP_HEADLESS` 集成测试脚本固化（`scripts/devtest.sh`），
-   覆盖 devices / scan / list / pull 全链路。
+5. ~~工程化：把 `-DPICOCAP_HEADLESS` 集成测试脚本固化（`scripts/devtest.sh`），
+   覆盖 devices / scan / list / pull 全链路~~ → 已完成（见下节，含删除环）。
 
-## 删除功能计划（CRUD 的 D，可行性已实证）
+## 已完成：删除功能（CRUD 的 D）
 
 pico-cli 原生支持全套文件操作（`files push/mkdir/ls/cat/stat/pull/rm`）。
-D 操作实证（2026-12-15，设备 PB3210MGLC040371B）：`files push` 测试文件 →
-`files ls` 可见 → `files rm --yes` → `files ls` 确认删除。关键参数：
+按原「删除功能计划」实现完毕（2026-12-15，设备 PB3210MGLC040371B）：
 
-- `-y/--yes`：非交互批准删除（GUI 必须带，否则可能卡在交互提示）；
-- `-r/--recursive`：递归删目录（本期不做目录删除，只删文件，降低误删面）；
-- 受保护路径默认 guarded，**永不传 `--allow-dangerous-path`**；
-- `-d/--device` 显式指定设备。
+- **服务层** `DeviceService.delete(device:remotePath:)`：
+  `pico-cli files rm <path> --device <dev> --yes`（runJSON 自动追加 `--format json`，
+  复用日志与 130s 硬超时，错误抛出带 stderr）；**永不带 `--recursive`**
+  （本期只删文件，降低误删面）、**永不带 `--allow-dangerous-path`**
+  （受保护路径保持 guarded）；`--yes` 非交互批准（GUI 必须，否则可能卡交互提示）。
+- **模型层** `DeviceModel.deleteEntries(_ targets:)`：复用 Phase 状态机
+  （`begin("删除文件")`，重入拒绝）；逐条删除并写 statusText（n/m）；
+  完成后无论成败都 `performListDir(当前目录)` 重新拉真实列表刷新 entries，
+  清理被删条目的 `pulledFiles`/`thumbnails`/`pullStates`/`deleteStates`；
+  新增 `DeleteState`（删除中行内转圈、失败红叹号悬停看原因）；
+  全链路日志 `delete-ok` / `delete-result n/m`；切换设备/检索目录时同步清空。
+- **视图层**：行尾红色垃圾桶按钮 + 右键菜单「删除」+ 工具栏「删除选中(n)」，
+  三入口统一 `.confirmationDialog` 二次确认（列出至多 8 个文件名、明确提示
+  设备端删除不可恢复）；targets 只来自当前列出的 entries；无确认不调模型；
+  删除期间 phase busy 禁用其余按钮。
 
-实现设计：
+验证（app.log 08:27–08:28）：
 
-1. **服务层** `DeviceService.delete(device:remotePath:)`：
-   `pico-cli files rm <path> --device <dev> --yes --format json`；复用
-   `PicoCli.runJSON`（已带日志与 130s 硬超时）；错误抛出带 stderr。
-2. **模型层** `DeviceModel.deleteEntries(_ targets:)`：复用 Phase 状态机
-   （`begin("删除文件")`，重入拒绝）；逐条删除并写 statusText（n/m）；
-   全部完成后 `performListDir(当前目录)` 重新拉真实列表（成功/失败都刷新），
-   清理被删条目的 `pulledFiles`/`thumbnails`/`pullStates`；
-   日志 `deviceModel.delete-result n/m`。
-3. **视图层**：
-   - 文件行尾部红色垃圾桶按钮（`trash` SF Symbol，danger 色）+ 右键菜单「删除」；
-   - 工具栏「删除选中(n)」按钮（selection 非空且非 busy 时启用）；
-   - 统一走 `.confirmationDialog` 二次确认：列出文件名与数量、**明确提示
-     设备端删除不可恢复**；确认后才调 `deleteEntries`；
-   - 删除期间行内显示转圈（复用 pullStates 或独立 deleteStates）。
-4. **安全约束**：只允许删除当前列出目录内的条目（targets 来自 entries）；
-   无确认不调模型；永不递归删目录、永不带 dangerous-path 参数。
-5. **验证**：GUI 实测先 `files push` 一个测试文件到设备，再在 UI 删除并
-   `files ls` 复核；顺带把删除环固化进 `scripts/devtest.sh`（原第 5 条工程化项）。
+1. `scripts/devtest.sh`（新增，顺带固化原「下一步计划」第 5 条工程化项）：
+   无头二进制用与 GUI 相同的 `DeviceService`/`DeviceModel` 代码跑全链路——
+   devices → 检索目录 → 列文件 → `files push` 测试文件 → 列表（可见）→
+   `files pull` → `deleteEntries` → 列表与 `files ls` 双重复核（已消失），PASS；
+   状态机回 idle，日志链完整（`files rm … --yes` / `delete-result 1/1`）。
+   注意：devtest 编译同样需要 `-plugin-path`（宏插件），已写入脚本。
+2. GUI 实测（用户亲点）：确认对话框 → 「删除（不可恢复）」→
+   `files rm /sdcard/DCIM/Screenshots/Screenshot_2026.12.15-16.03.17.jpeg --yes` →
+   `delete-result 1/1` → 自动重列（Screenshots 2→1 个文件）→ `files ls` 复核
+   设备端确实消失。`/sdcard/DCIM/ScreenRecording/picocap-ui-delete-test.txt`
+   留在设备供用户自测删除入口（行内垃圾桶/右键/工具栏三条路径）。
 
 ## 激活提示词（新会话直接粘贴；约定：一律用 ``` 代码块包裹）
 

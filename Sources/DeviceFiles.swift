@@ -238,6 +238,19 @@ enum DeviceService {
         }
         return localURL
     }
+
+    /// 删除设备端单个文件（CRUD 的 D）。
+    ///
+    /// 安全约束：
+    /// - 只删单个文件，永不带 `--recursive`（本期不做目录删除，降低误删面）；
+    /// - **永不带 `--allow-dangerous-path`**（受保护路径保持 guarded）；
+    /// - `--yes` 非交互批准——GUI 必须带，否则可能卡在交互提示。
+    /// 错误经 PicoCli.runJSON 抛出（已含 stderr 与 130s 硬超时）。
+    static func delete(device: String, remotePath: String) async throws {
+        _ = try await PicoCli.runJSON([
+            "files", "rm", remotePath, "--device", device, "--yes",
+        ])
+    }
 }
 
 #if !PICOCAP_HEADLESS
@@ -294,6 +307,12 @@ final class DeviceModel {
         case failed(String)
     }
     var pullStates: [PicoEntry.ID: PullState] = [:]
+    /// 每文件删除状态：删除中行内转圈、失败红叹号（悬停看原因）；成功后移除键。
+    enum DeleteState: Equatable {
+        case deleting
+        case failed(String)
+    }
+    var deleteStates: [PicoEntry.ID: DeleteState] = [:]
     /// 已拉取文件的本地路径（决定「访达中显示」「双击打开」是否可用）。
     var pulledFiles: [PicoEntry.ID: URL] = [:]
     /// 多文件拉取进度（done/total），statusBar 画确定性进度条。
@@ -364,6 +383,7 @@ final class DeviceModel {
         entries = []
         selection = []
         pullStates = [:]
+        deleteStates = [:]
         thumbnails = [:]
         thumbTask?.cancel()
         guard let id else {
@@ -392,6 +412,7 @@ final class DeviceModel {
             candidateDirs = dirs
             selection = []
             pullStates = [:]
+            deleteStates = [:]
             thumbnails = [:]
             thumbTask?.cancel()
             if let first = dirs.first {
@@ -423,16 +444,20 @@ final class DeviceModel {
         await performListDir(dir)
     }
 
-    private func performListDir(_ dir: String) async {
-        guard let device = selectedDeviceID else { return }
+    /// 列目录并刷新 entries。返回是否成功（deleteEntries 据此决定是否覆盖状态文案）。
+    @discardableResult
+    private func performListDir(_ dir: String) async -> Bool {
+        guard let device = selectedDeviceID else { return false }
         do {
             let list = try await DeviceService.listFiles(device: device, dir: dir)
             entries = list
             selection = []
             statusText = "\((dir as NSString).lastPathComponent)：\(list.count) 个文件"
             startThumbnailJobsIfNeeded()
+            return true
         } catch {
             statusText = "列目录失败：\(error.localizedDescription)"
+            return false
         }
     }
 
@@ -468,6 +493,48 @@ final class DeviceModel {
 
     func pullSingle(_ entry: PicoEntry) async {
         await pullEntries([entry])
+    }
+
+    /// 删除选中文件的统一入口（CRUD 的 D）：逐条删除，完成后重新列当前目录刷新。
+    ///
+    /// 安全约束：
+    /// - targets 必须来自当前列出的 entries（视图层保证，不接受任意路径）；
+    /// - 复用 Phase 状态机（busy 时重入拒绝）；
+    /// - 无论删了多少成功，都重新列当前目录（真实设备状态为准）；
+    /// - 清理被删条目的 pulledFiles/thumbnails/pullStates/deleteStates。
+    func deleteEntries(_ targets: [PicoEntry]) async {
+        guard let device = selectedDeviceID, let dir = selectedDir, !targets.isEmpty else { return }
+        guard begin("删除文件") else { return }
+        defer { end() }
+        thumbTask?.cancel() // 避免缩略图任务与删除并发跑 pico-cli
+        deleteStates = [:]
+        var ok = 0
+        var deletedIDs: Set<PicoEntry.ID> = []
+        for (idx, entry) in targets.enumerated() {
+            deleteStates[entry.id] = .deleting
+            statusText = "删除中 \(idx + 1)/\(targets.count)：\(entry.name)"
+            do {
+                try await DeviceService.delete(device: device, remotePath: "\(dir)/\(entry.name)")
+                ok += 1
+                deletedIDs.insert(entry.id)
+                picoLog("deviceModel.delete-ok \(entry.name)")
+            } catch {
+                deleteStates[entry.id] = .failed(error.localizedDescription)
+                picoLog("deviceModel.delete-failed \(entry.name)：\(error.localizedDescription)")
+            }
+        }
+        picoLog("deviceModel.delete-result \(ok)/\(targets.count)")
+        // 成功/失败都重新列当前目录刷新（performListDir 内部会清空 selection 并重启缩略图任务）。
+        let refreshed = await performListDir(dir)
+        // 清理被删条目的本地缓存状态（thumbnails 已被 performListDir 整体重置，这里兜底）。
+        for id in deletedIDs {
+            pulledFiles[id] = nil
+            pullStates[id] = nil
+            deleteStates[id] = nil
+        }
+        if refreshed {
+            statusText = "已删除 \(ok)/\(targets.count) 个文件（列表已刷新）"
+        }
     }
 
     /// 双击：已拉取则直接用默认应用（预览）打开；未拉取先拉取再打开。
@@ -592,6 +659,9 @@ struct DeviceFilesView: View {
     /// 模型由 ContentView 持有（@State），应用启动即引导设备链路，不等首次切到本标签。
     let model: DeviceModel
 
+    /// 待删除文件：非空即触发 .confirmationDialog 二次确认（行内垃圾桶/右键菜单/工具栏统一入口）。
+    @State private var pendingDelete: [PicoEntry] = []
+
     var body: some View {
         VStack(spacing: 0) {
             controlsBar
@@ -608,6 +678,23 @@ struct DeviceFilesView: View {
         .onAppear {
             picoLog("deviceView.onAppear: devices=\(model.devices.count) phase=\(model.phase.text)")
             Task { await model.bootstrapIfNeeded() }
+        }
+        .confirmationDialog(
+            "删除 \(pendingDelete.count) 个文件？",
+            isPresented: Binding(
+                get: { !pendingDelete.isEmpty },
+                set: { if !$0 { pendingDelete = [] } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除（不可恢复）", role: .destructive) {
+                let targets = pendingDelete
+                picoLog("deviceView.delete-confirm \(targets.map(\.name))")
+                Task { await model.deleteEntries(targets) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(deleteConfirmDetail)
         }
     }
 
@@ -637,6 +724,11 @@ struct DeviceFilesView: View {
                 Task { await model.pullEntries(model.entries) }
             }
             .disabled(model.isBusy || model.entries.isEmpty)
+            Button("删除选中(\(model.selection.count))") {
+                pendingDelete = model.entries.filter { model.selection.contains($0.id) }
+            }
+            .disabled(model.isBusy || model.selection.isEmpty)
+            .help("从设备删除选中的文件（不可恢复，删除前需二次确认）")
             Button("打开输出目录") { model.openOutputFolder() }
                 .disabled(model.selectedDir == nil)
             Button("复制路径") { model.copyOutputPath() }
@@ -748,6 +840,17 @@ struct DeviceFilesView: View {
                 .buttonStyle(.borderless)
                 .help("在访达中显示")
             }
+
+            Button {
+                pendingDelete = [e]
+            } label: {
+                Image(systemName: "trash")
+                    .font(.title3)
+                    .foregroundStyle(.red)
+            }
+            .buttonStyle(.borderless)
+            .help("从设备删除这个文件（不可恢复，删除前需二次确认）")
+            .disabled(model.isBusy)
         }
         .tag(e.id)
         .onTapGesture(count: 2) {
@@ -759,6 +862,9 @@ struct DeviceFilesView: View {
             if model.pulledFiles[e.id] != nil {
                 Button("在访达中显示") { model.revealInFinder(e) }
             }
+            Divider()
+            Button("删除", role: .destructive) { pendingDelete = [e] }
+                .disabled(model.isBusy)
         }
     }
 
@@ -777,21 +883,41 @@ struct DeviceFilesView: View {
 
     @ViewBuilder
     private func rowStatus(_ e: PicoEntry) -> some View {
-        switch model.pullStates[e.id] {
-        case .none:
-            EmptyView()
-        case .pulling:
-            ProgressView()
-                .controlSize(.small)
-        case .done:
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .help("已拉取")
-        case .failed(let msg):
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.red)
-                .help(msg)
+        if let ds = model.deleteStates[e.id] {
+            // 删除状态优先：删除中转圈、失败红叹号（悬停看原因）。
+            switch ds {
+            case .deleting:
+                ProgressView()
+                    .controlSize(.small)
+            case .failed(let msg):
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                    .help("删除失败：\(msg)")
+            }
+        } else {
+            switch model.pullStates[e.id] {
+            case .none:
+                EmptyView()
+            case .pulling:
+                ProgressView()
+                    .controlSize(.small)
+            case .done:
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .help("已拉取")
+            case .failed(let msg):
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                    .help(msg)
+            }
         }
+    }
+
+    /// 删除确认对话框正文：列出文件名（最多 8 个，超出显示总数），明确提示设备端删除不可恢复。
+    private var deleteConfirmDetail: String {
+        let names = pendingDelete.prefix(8).map(\.name).joined(separator: "、")
+        let more = pendingDelete.count > 8 ? " 等 \(pendingDelete.count) 个文件" : ""
+        return "将从设备删除：\(names)\(more)。\n\n设备端删除后不可恢复，确定继续？"
     }
 
     private var statusBar: some View {

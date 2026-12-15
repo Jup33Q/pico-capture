@@ -84,6 +84,11 @@ build/picocap watch --interval 0.5 --max 20   # 循环截屏
   行内状态图标：转圈=拉取中、绿勾=已拉取、红叹号=失败（悬停看原因）；
 - 拉取后：行内出现「访达」按钮（**在访达中显示**）；**双击文件行**直接用预览打开
   （未拉取会先拉取再打开）；右键菜单也提供 拉取/打开/在访达中显示；
+- 删除（CRUD 的 D）：行尾**红色垃圾桶按钮**、右键「删除」、工具栏「删除选中(n)」
+  三个入口统一走 `.confirmationDialog` 二次确认（列出文件名、明确提示设备端删除
+  **不可恢复**）；确认后执行 `pico-cli files rm <path> --device <dev> --yes`
+  （**永不递归删目录、永不带 --allow-dangerous-path**）；删除后自动重新列当前目录
+  刷新列表并清理已拉取/缩略图缓存；行内状态：删除中转圈、失败红叹号（悬停看原因）；
 - 输出到 `~/Desktop/PicoCaptures/device/<设备号>/<目录名>/`；
 - 「打开输出目录」在访达中打开该目录；「复制路径」把该目录路径复制到剪贴板
   （未选中目录时复制根输出目录 `~/Desktop/PicoCaptures/`），方便粘贴到终端或其他地方；
@@ -101,6 +106,9 @@ pico-cli 调用、重入拒绝（busy-reject）都写 app.log；复现 UI 问题
 - 宏插件（SwiftUI/Observation）在沙箱环境下需要 `TMPDIR=/tmp` 与 `-plugin-path`
   （build.sh 已处理）；
 - `-DPICOCAP_HEADLESS` 可编译不含 SwiftUI 模型/视图的服务层，用于命令行集成测试。
+- 集成测试：`scripts/devtest.sh` 用与 GUI 相同的 `DeviceService`/`DeviceModel`
+  代码跑设备文件全链路（devices → 检索目录 → 列文件 → push 测试文件 → 列表可见 →
+  pull → 删除 → files ls 双重复核），日志链路同步写 app.log。
 
 首次运行若截屏失败，到「系统设置 → 隐私与安全性 → 屏幕录制」中勾选 PicoCap（或终端），
 然后重启应用/终端。
